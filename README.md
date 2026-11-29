@@ -127,6 +127,10 @@ The manifest allows outbound connections to the `otlp_endpoint` host on ports
 }
 ```
 
+`devices` and `values` count only the printers the caller may see in Prusa
+Connect. `GET /devices/{id}` answers 404 for a printer the caller may not see,
+the same as for one that does not exist.
+
 An error is shown until the next successful export. The exporter retries 429,
 502, 503 and 504 responses for up to a minute before reporting a failure. The
 server log gets one line when exports start failing and one when they recover.
