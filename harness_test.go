@@ -227,10 +227,14 @@ func (f *feed) refuseNext(err error) {
 	f.refusal = err
 }
 
-// fleet is a fake device API over a fixed list.
+// fleet is a fake device API over a fixed list. A call with no principal is
+// the module's own and sees every device. A principal in limited sees only the
+// ids listed for it, and any other principal sees every device.
 type fleet struct {
 	mu      sync.Mutex
 	devices []deviceapi.Device
+	limited map[string][]string
+	failErr error
 }
 
 var errNotServed = errors.New("not served by the test fleet")
@@ -239,15 +243,35 @@ func (f *fleet) List(_ context.Context, params deviceapi.ListParams) (deviceapi.
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	items := f.devices[min(params.Offset, len(f.devices)):]
+	if f.failErr != nil {
+		return deviceapi.Page{}, f.failErr
+	}
+
+	var all []deviceapi.Device
+
+	for _, d := range f.devices {
+		if f.visibleLocked(params.Principal, d.ID) {
+			all = append(all, d)
+		}
+	}
+
+	items := all[min(params.Offset, len(all)):]
 	items = items[:min(params.Limit, len(items))]
 
-	return deviceapi.Page{Items: items, Total: len(f.devices), Limit: params.Limit, Offset: params.Offset}, nil
+	return deviceapi.Page{Items: items, Total: len(all), Limit: params.Limit, Offset: params.Offset}, nil
 }
 
 func (f *fleet) Get(_ context.Context, params deviceapi.GetParams) (deviceapi.Device, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
+	if f.failErr != nil {
+		return deviceapi.Device{}, f.failErr
+	}
+
+	if !f.visibleLocked(params.Principal, params.ID) {
+		return deviceapi.Device{}, deviceapi.ErrNoDevice
+	}
 
 	for _, d := range f.devices {
 		if d.ID == params.ID {
@@ -256,6 +280,33 @@ func (f *fleet) Get(_ context.Context, params deviceapi.GetParams) (deviceapi.De
 	}
 
 	return deviceapi.Device{}, deviceapi.ErrNoDevice
+}
+
+// limit makes principal see only the given device ids.
+func (f *fleet) limit(principal string, ids ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.limited == nil {
+		f.limited = map[string][]string{}
+	}
+
+	f.limited[principal] = ids
+}
+
+// failLookups makes every List and Get fail with err, or succeed again when
+// err is nil.
+func (f *fleet) failLookups(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.failErr = err
+}
+
+func (f *fleet) visibleLocked(principal, id string) bool {
+	visible, ok := f.limited[principal]
+
+	return !ok || slices.Contains(visible, id)
 }
 
 func (f *fleet) set(devices ...deviceapi.Device) {

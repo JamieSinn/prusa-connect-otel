@@ -32,6 +32,32 @@ var notConfigured = fault.Register(faultDomain, "NOT_CONFIGURED", http.StatusCon
 	fault.ShowDetail,
 ))
 
+// deviceNotFound covers a printer the caller may not see and one that does
+// not exist. They are one answer on purpose, so the route can't be used to
+// probe which printer ids exist.
+var deviceNotFound = fault.Register(faultDomain, "DEVICE_NOT_FOUND", http.StatusNotFound, fault.Document(
+	"No such printer",
+	"Check the printer id. A printer you do not have access to is not found either.",
+	fault.RetryNever,
+	fault.ShowDetail,
+	"id",
+))
+
+// deviceLookupFailed is a printer lookup or listing the host could not
+// answer, such as when the module is at its concurrent call limit. The detail
+// stays in the log.
+var deviceLookupFailed = fault.Register(
+	faultDomain,
+	"DEVICE_LOOKUP_FAILED",
+	http.StatusServiceUnavailable,
+	fault.Document(
+		"The printers could not be looked up",
+		"Try again shortly.",
+		fault.RetryAllowed,
+		fault.RedactDetail,
+	),
+)
+
 func mustDomain(module string) fault.Domain {
 	namespace, err := extension.NamespaceOf(module)
 	if err != nil {

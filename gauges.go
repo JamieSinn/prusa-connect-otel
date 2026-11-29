@@ -407,7 +407,10 @@ func (g *gauges) deviceState(id string) (known, connected bool, values int) {
 	return true, d.connected, values
 }
 
-func (g *gauges) counts() (devices, values, instruments int) {
+// counts returns how many of the visible devices are tracked and how many
+// values they hold, and how many metric names exist. The metric names are not
+// tied to one device, so that count is over the whole fleet.
+func (g *gauges) counts(visible map[string]bool) (devices, values, instruments int) {
 	g.instMu.Lock()
 	instruments = len(g.instruments)
 	g.instMu.Unlock()
@@ -415,11 +418,21 @@ func (g *gauges) counts() (devices, values, instruments int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	for _, series := range g.points {
-		values += len(series)
+	for id := range g.devices {
+		if visible[id] {
+			devices++
+		}
 	}
 
-	return len(g.devices), values, instruments
+	for _, series := range g.points {
+		for key := range series {
+			if visible[key.device] {
+				values++
+			}
+		}
+	}
+
+	return devices, values, instruments
 }
 
 // deviceLocked returns the device, adding it if needed. A device first seen

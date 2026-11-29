@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -286,7 +287,7 @@ func TestUnknownDeviceLookedUpAndRemovedOnResync(t *testing.T) {
 	h.send(busapi.Window{Resync: true})
 
 	eventually(t, "device removed", func() bool {
-		devices, values, _ := h.module.pipeline.gauges.counts()
+		devices, values, _ := h.module.pipeline.gauges.counts(map[string]bool{"mk4-1": true})
 
 		return devices == 0 && values == 0
 	})
@@ -332,10 +333,36 @@ func TestSecondConfigureRejected(t *testing.T) {
 	}
 }
 
-// request calls one of the module's routes.
+// operator is the principal test requests are made as. The test fleet lets
+// it see every printer.
+const operator = "user:operator"
+
+// request calls one of the module's routes as operator.
 func request(h *harness, method, path string) *httptest.ResponseRecorder {
+	return requestAs(h, operator, method, path)
+}
+
+// requestAs calls one of the module's routes the way the host does: a
+// routes.serve call over the session, carrying the principal the host
+// authorized.
+func requestAs(h *harness, principal, method, path string) *httptest.ResponseRecorder {
+	h.t.Helper()
+
+	raw, err := h.host.Call(context.Background(), routesapi.MethodServe,
+		routesapi.Request{Method: method, Path: path, Principal: principal})
+	if err != nil {
+		h.t.Fatalf("routes.serve %s %s: %v", method, path, err)
+	}
+
+	var resp routesapi.Response
+	if err = json.Unmarshal(raw, &resp); err != nil {
+		h.t.Fatalf("routes.serve %s %s: read the answer: %v", method, path, err)
+	}
+
 	rec := httptest.NewRecorder()
-	h.module.routes().ServeHTTP(rec, httptest.NewRequest(method, path, nil))
+	if err = resp.Write(rec); err != nil {
+		h.t.Fatalf("routes.serve %s %s: write the answer: %v", method, path, err)
+	}
 
 	return rec
 }
@@ -368,8 +395,8 @@ func TestDeviceRoute(t *testing.T) {
 		return r.Configured && r.Exported && r.Connected && r.Values == 3
 	})
 
-	if r := decodeBody[deviceReport](t, request(h, http.MethodGet, "/devices/other")); r.Exported || r.Values != 0 {
-		t.Errorf("unknown printer: %+v, want not exported", r)
+	if rec := request(h, http.MethodGet, "/devices/other"); rec.Code != http.StatusNotFound {
+		t.Errorf("unknown printer: status %d, want 404: %s", rec.Code, rec.Body)
 	}
 
 	h.send(busapi.Window{Events: []json.RawMessage{envelope(t, event.TypeDevicePresenceChanged, event.ClassState,
@@ -380,6 +407,204 @@ func TestDeviceRoute(t *testing.T) {
 
 		return r.Exported && !r.Connected && r.Values == 0
 	})
+}
+
+// problemCode reads the code of a problem response.
+func problemCode(t *testing.T, rec *httptest.ResponseRecorder) string {
+	t.Helper()
+
+	if ct := rec.Header().Get("Content-Type"); ct != "application/problem+json" {
+		t.Fatalf("status %d with content type %q, want a problem response: %s", rec.Code, ct, rec.Body)
+	}
+
+	var problem struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &problem); err != nil {
+		t.Fatalf("problem response is not JSON: %v: %s", err, rec.Body)
+	}
+
+	return problem.Code
+}
+
+// GET /devices/{id} answers only about printers the caller may see. The host
+// checks access to the extension, not to the printer, so the route looks the
+// printer up as the caller.
+func TestDeviceRouteChecksCallerAccess(t *testing.T) {
+	const stranger = "user:stranger"
+
+	h := newHarness(t, benchPrinter())
+	h.fleet.limit(stranger) // sees no printers
+
+	wantNotFound := func(what string, rec *httptest.ResponseRecorder) {
+		t.Helper()
+
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("%s: status %d, want 404: %s", what, rec.Code, rec.Body)
+
+			return
+		}
+
+		if code := problemCode(t, rec); code != deviceNotFound.Code().String() {
+			t.Errorf("%s: code %q, want %q", what, code, deviceNotFound.Code())
+		}
+
+		for _, field := range []string{`"configured"`, `"exported"`, `"connected"`, `"values"`} {
+			if strings.Contains(rec.Body.String(), field) {
+				t.Errorf("%s: the refusal carries %s: %s", what, field, rec.Body)
+			}
+		}
+	}
+
+	// Checked before configure as well: being unconfigured is no reason to
+	// skip the lookup.
+	wantNotFound("stranger before configure", requestAs(h, stranger, http.MethodGet, "/devices/mk4-1"))
+
+	h.mustConfigure(nil)
+	h.subscribed()
+
+	eventually(t, "the printer's values", func() bool {
+		return decodeBody[deviceReport](t, request(h, http.MethodGet, "/devices/mk4-1")).Values == 3
+	})
+
+	denied := requestAs(h, stranger, http.MethodGet, "/devices/mk4-1")
+	wantNotFound("stranger", denied)
+
+	// A printer the caller may not see and one that does not exist get the
+	// same answer, so ids can't be probed.
+	missing := requestAs(h, stranger, http.MethodGet, "/devices/no-such-printer")
+	wantNotFound("missing printer", missing)
+
+	if strings.ReplaceAll(missing.Body.String(), "no-such-printer", "mk4-1") != denied.Body.String() {
+		t.Errorf("a denied and a missing printer answer differently:\n denied:  %s\n missing: %s",
+			denied.Body, missing.Body)
+	}
+
+	// Without a principal the lookup would run as the module itself, which
+	// sees every printer. Refuse instead.
+	wantNotFound("no principal", requestAs(h, "", http.MethodGet, "/devices/mk4-1"))
+
+	// A principal granted the printer still gets its state.
+	const owner = "user:owner"
+
+	h.fleet.limit(owner, "mk4-1")
+
+	r := decodeBody[deviceReport](t, requestAs(h, owner, http.MethodGet, "/devices/mk4-1"))
+	if !r.Exported || r.Values != 3 {
+		t.Errorf("owner: %+v, want the printer's state", r)
+	}
+}
+
+// A lookup the host can't answer is a retryable 503 and shows no printer
+// state.
+func TestDeviceRouteLookupFailure(t *testing.T) {
+	h := newHarness(t, benchPrinter())
+	h.mustConfigure(nil)
+	h.subscribed()
+
+	eventually(t, "the printer's values", func() bool {
+		return decodeBody[deviceReport](t, request(h, http.MethodGet, "/devices/mk4-1")).Values == 3
+	})
+
+	h.fleet.failLookups(deviceapi.ErrBusy)
+
+	rec := request(h, http.MethodGet, "/devices/mk4-1")
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status %d, want 503: %s", rec.Code, rec.Body)
+	}
+
+	if code := problemCode(t, rec); code != deviceLookupFailed.Code().String() {
+		t.Errorf("code %q, want %q", code, deviceLookupFailed.Code())
+	}
+
+	if strings.Contains(rec.Body.String(), `"values"`) {
+		t.Errorf("the failure carries printer state: %s", rec.Body)
+	}
+
+	h.fleet.failLookups(nil)
+
+	if rec = request(h, http.MethodGet, "/devices/mk4-1"); rec.Code != http.StatusOK {
+		t.Errorf("after recovery: status %d, want 200: %s", rec.Code, rec.Body)
+	}
+}
+
+// GET /status counts only the printers the caller may see.
+func TestStatusCountsOnlyVisiblePrinters(t *testing.T) {
+	const (
+		stranger = "user:stranger"
+		owner    = "user:owner"
+	)
+
+	second := benchPrinter()
+	second.ID, second.Name = "mk4-2", "Second MK4"
+
+	h := newHarness(t, benchPrinter(), second)
+	h.fleet.limit(stranger) // sees no printers
+	h.fleet.limit(owner, "mk4-1")
+
+	h.mustConfigure(nil)
+	h.subscribed()
+
+	statusAs := func(principal string) statusReport {
+		t.Helper()
+
+		rec := requestAs(h, principal, http.MethodGet, "/status")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /status as %q: status %d: %s", principal, rec.Code, rec.Body)
+		}
+
+		return decodeBody[statusReport](t, rec)
+	}
+
+	// Each printer holds nozzle_temp, state and tools.active.
+	eventually(t, "both printers' values", func() bool {
+		r := statusAs(operator)
+
+		return r.Devices == 2 && r.Values == 6
+	})
+
+	for _, tc := range []struct {
+		name, principal string
+		devices, values int
+	}{
+		{"stranger", stranger, 0, 0},
+		{"owner of one printer", owner, 1, 3},
+		{"no principal", "", 0, 0},
+	} {
+		r := statusAs(tc.principal)
+		if r.Devices != tc.devices || r.Values != tc.values {
+			t.Errorf("%s: devices %d values %d, want %d and %d", tc.name, r.Devices, r.Values, tc.devices, tc.values)
+		}
+
+		// Exporter health is not about any one printer.
+		if !r.Configured || r.Metrics == 0 {
+			t.Errorf("%s: %+v, want the exporter's health", tc.name, r)
+		}
+	}
+}
+
+// A printer listing the host can't answer is a retryable 503 on GET /status.
+func TestStatusLookupFailure(t *testing.T) {
+	h := newHarness(t, benchPrinter())
+	h.mustConfigure(nil)
+	h.subscribed()
+
+	h.fleet.failLookups(deviceapi.ErrBusy)
+
+	rec := request(h, http.MethodGet, "/status")
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status %d, want 503: %s", rec.Code, rec.Body)
+	}
+
+	if code := problemCode(t, rec); code != deviceLookupFailed.Code().String() {
+		t.Errorf("code %q, want %q", code, deviceLookupFailed.Code())
+	}
+
+	h.fleet.failLookups(nil)
+
+	if rec = request(h, http.MethodGet, "/status"); rec.Code != http.StatusOK {
+		t.Errorf("after recovery: status %d, want 200: %s", rec.Code, rec.Body)
+	}
 }
 
 func TestExportRoute(t *testing.T) {
@@ -429,8 +654,7 @@ func TestStatusReportsExportFailureUntilRecovery(t *testing.T) {
 	h.subscribed()
 
 	read := func() statusReport {
-		rec := httptest.NewRecorder()
-		h.module.routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/status", nil))
+		rec := request(h, http.MethodGet, "/status")
 
 		if strings.Contains(rec.Body.String(), "SECRET") {
 			t.Fatalf("GET /status leaks a header value: %s", rec.Body)
@@ -488,7 +712,7 @@ func TestNewMetricsDuringCollection(t *testing.T) {
 	h.send(busapi.Window{Telemetry: telemetry})
 
 	eventually(t, "instrument cap reached", func() bool {
-		_, _, metrics := h.module.pipeline.gauges.counts()
+		_, _, metrics := h.module.pipeline.gauges.counts(nil)
 
 		return metrics == maxInstruments
 	})

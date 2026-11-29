@@ -48,19 +48,19 @@
                     },
                     "devices": {
                       "type": "integer",
-                      "description": "Number of printers tracked."
+                      "description": "Number of printers tracked, counting only printers the caller may see."
                     },
                     "values": {
                       "type": "integer",
-                      "description": "Number of gauge values held (one per printer and state path)."
+                      "description": "Number of gauge values held (one per printer and state path), counting only printers the caller may see."
                     },
                     "metrics": {
                       "type": "integer",
-                      "description": "Number of gauge metric names created."
+                      "description": "Number of gauge metric names created, across all printers."
                     },
                     "dropped_values": {
                       "type": "integer",
-                      "description": "Values dropped because the limit of 256 metric names was reached."
+                      "description": "Values dropped because the limit of 256 metric names was reached, across all printers."
                     }
                   },
                   "required": [
@@ -75,6 +75,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The printers the caller may see could not be listed. Retry later.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
           }
         }
       }
@@ -83,7 +93,7 @@
       "get": {
         "operationId": "read-device-export",
         "summary": "Printer export state",
-        "description": "Whether the printer is tracked and connected, and how many values it has.",
+        "description": "Whether the printer is tracked and connected, and how many values it has. The printer is looked up as the caller, so a printer the caller may not see is not found.",
         "parameters": [
           {
             "name": "id",
@@ -126,6 +136,26 @@
                     "connected",
                     "values"
                   ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such printer, or the caller may not see it. The two are not told apart.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The printer could not be looked up. Retry later.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "type": "object"
                 }
               }
             }

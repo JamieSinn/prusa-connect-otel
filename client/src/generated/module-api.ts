@@ -13,7 +13,7 @@ export interface paths {
         };
         /**
          * Printer export state
-         * @description Whether the printer is tracked and connected, and how many values it has.
+         * @description Whether the printer is tracked and connected, and how many values it has. The printer is looked up as the caller, so a printer the caller may not see is not found.
          */
         get: operations["read-device-export"];
         put?: never;
@@ -124,6 +124,24 @@ export interface operations {
                     };
                 };
             };
+            /** @description No such printer, or the caller may not see it. The two are not told apart. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": Record<string, never>;
+                };
+            };
+            /** @description The printer could not be looked up. Retry later. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": Record<string, never>;
+                };
+            };
         };
     };
     "send-export": {
@@ -192,15 +210,24 @@ export interface operations {
                         exports: {
                             [key: string]: components["schemas"]["Outcome"];
                         };
-                        /** @description Number of printers tracked. */
+                        /** @description Number of printers tracked, counting only printers the caller may see. */
                         devices: number;
-                        /** @description Number of gauge values held (one per printer and state path). */
+                        /** @description Number of gauge values held (one per printer and state path), counting only printers the caller may see. */
                         values: number;
-                        /** @description Number of gauge metric names created. */
+                        /** @description Number of gauge metric names created, across all printers. */
                         metrics: number;
-                        /** @description Values dropped because the limit of 256 metric names was reached. */
+                        /** @description Values dropped because the limit of 256 metric names was reached, across all printers. */
                         dropped_values: number;
                     };
+                };
+            };
+            /** @description The printers the caller may see could not be listed. Retry later. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": Record<string, never>;
                 };
             };
         };

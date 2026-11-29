@@ -184,26 +184,42 @@ func (p *pipeline) window(ctx context.Context, f *follower, w busapi.Window) err
 func (p *pipeline) seed(ctx context.Context, fleet *deviceapi.Client) error {
 	listed := map[string]bool{}
 
-	for offset := 0; ; {
-		page, err := fleet.List(ctx, deviceapi.ListParams{Limit: deviceapi.MaxPageLimit, Offset: offset})
-		if err != nil {
-			return fmt.Errorf("list devices: %w", err)
-		}
-
-		for _, d := range page.Items {
-			listed[d.ID] = true
-			p.take(d)
-		}
-
-		offset += len(page.Items)
-		if len(page.Items) == 0 || offset >= page.Total {
-			break
-		}
+	err := eachDevice(ctx, fleet, "", func(d deviceapi.Device) {
+		listed[d.ID] = true
+		p.take(d)
+	})
+	if err != nil {
+		return err
 	}
 
 	p.gauges.retain(listed)
 
 	return nil
+}
+
+// eachDevice calls fn for every device principal may see, one page at a time.
+// An empty principal lists as the module itself, so pass the caller's
+// principal when answering a request.
+func eachDevice(ctx context.Context, fleet *deviceapi.Client, principal string, fn func(deviceapi.Device)) error {
+	for offset := 0; ; {
+		page, err := fleet.List(ctx, deviceapi.ListParams{
+			Principal: principal,
+			Limit:     deviceapi.MaxPageLimit,
+			Offset:    offset,
+		})
+		if err != nil {
+			return fmt.Errorf("list devices: %w", err)
+		}
+
+		for _, d := range page.Items {
+			fn(d)
+		}
+
+		offset += len(page.Items)
+		if len(page.Items) == 0 || offset >= page.Total {
+			return nil
+		}
+	}
 }
 
 func (p *pipeline) take(d deviceapi.Device) {

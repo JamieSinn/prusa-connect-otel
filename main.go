@@ -3,7 +3,7 @@
 //
 // The host starts it as a child process and talks to it over stdin/stdout.
 // It follows the host's event stream (which needs the observe permission)
-// and serves one route, GET /status.
+// and serves GET /status, GET /devices/{id} and POST /export.
 package main
 
 import (
