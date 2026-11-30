@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.3](https://github.com/JamieSinn/prusa-connect-otel/compare/v0.1.2...v0.1.3) (2026-11-30)
+
+
+### Bug Fixes
+
+* **docs:** Update documentation for reports ([c7344c0](https://github.com/JamieSinn/prusa-connect-otel/commit/c7344c04dbaa1383a0d4dc688702033cb1b6141e))
+* **security:** Lookup the caller before granting access to the printer ([c772278](https://github.com/JamieSinn/prusa-connect-otel/commit/c772278e9d9699e68abcc98059dd746e5949ea81))
+* update openapi spec ([f842660](https://github.com/JamieSinn/prusa-connect-otel/commit/f8426603a3a9d896a0788a2b6032be2606eb0139))
+
 ## [0.1.2](https://github.com/JamieSinn/prusa-connect-otel/compare/v0.1.1...v0.1.2) (2026-11-24)
 
 
